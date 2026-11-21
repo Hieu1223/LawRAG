@@ -6,8 +6,8 @@ from urllib.parse import urljoin
 BASE_DIR = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 WORK_DIR = os.path.join(BASE_DIR, "work_dir")
 PDF_LINKS_FILE = os.path.join(WORK_DIR, "pdf_links.txt")
-PDF_ROOT = os.path.join(WORK_DIR, "pdf")
-os.makedirs(PDF_ROOT, exist_ok=True)
+PDF_DIR = os.path.join(WORK_DIR, "pdf")
+os.makedirs(PDF_DIR, exist_ok=True)
 
 BASE_URL = "https://congbobanan.toaan.gov.vn"
 
@@ -19,30 +19,39 @@ HEADERS = {
 
 INVALID_CHARS = '<>:"/\\|?*'
 
-
 def safe_filename(name):
     name = name.strip()
     for ch in INVALID_CHARS:
         name = name.replace(ch, "_")
-    # collapse whitespace
     name = " ".join(name.split())
     if not name.lower().endswith(".pdf"):
         name += ".pdf"
     return name
 
+def target_path(path):
+    filename = safe_filename(os.path.basename(path.split("?")[0]))
+    return os.path.join(PDF_DIR, filename)
 
-def unique_path(directory, filename):
-    base, ext = os.path.splitext(filename)
-    candidate = os.path.join(directory, filename)
-    if not os.path.exists(candidate):
-        return candidate
-    i = 1
-    while True:
-        candidate = os.path.join(directory, f"{base} ({i}){ext}")
-        if not os.path.exists(candidate):
-            return candidate
-        i += 1
+def gather_undownloaded(links):
+    """Return links that are not already fully downloaded to their target path."""
+    pending = []
+    for path in links:
+        out_path = target_path(path)
+        if os.path.exists(out_path) and os.path.getsize(out_path) > 0:
+            continue
+        pending.append(path)
+    return pending
 
+def download(session, path):
+    url = path if path.startswith("http") else urljoin(BASE_URL + "/", path.lstrip("/"))
+    out_path = target_path(path)
+    resp = session.get(url, verify=False, timeout=60, stream=True)
+    resp.raise_for_status()
+    with open(out_path, "wb") as f:
+        for chunk in resp.iter_content(chunk_size=8192):
+            if chunk:
+                f.write(chunk)
+    return out_path, os.path.getsize(out_path)
 
 def main():
     if not os.path.exists(PDF_LINKS_FILE):
@@ -52,36 +61,24 @@ def main():
     with open(PDF_LINKS_FILE, encoding="utf-8") as f:
         links = [line.strip() for line in f if line.strip()]
 
+    pending = gather_undownloaded(links)
+    print(f"Gathered {len(pending)} undownloaded/failed URLs out of {len(links)} total.")
+
     session = requests.Session()
     session.headers.update(HEADERS)
 
-    total = len(links)
     ok = 0
     failed = 0
-    for i, path in enumerate(links, 1):
-        url = path if path.startswith("http") else urljoin(BASE_URL + "/", path.lstrip("/"))
-        filename = safe_filename(os.path.basename(path.split("?")[0]))
-        out_path = unique_path(PDF_ROOT, filename)
-
-        if os.path.exists(out_path) and os.path.getsize(out_path) > 0:
-            print(f"[{i}/{total}] skip (exists): {os.path.basename(out_path)}")
-            ok += 1
-            continue
-
-        print(f"[{i}/{total}] downloading: {os.path.basename(out_path)}", end=" ")
+    for i, path in enumerate(pending, 1):
+        print(f"[{i}/{len(pending)}] downloading: {os.path.basename(path.split('?')[0])}", end=" ")
         try:
-            resp = session.get(url, verify=False, timeout=60, stream=True)
-            resp.raise_for_status()
-            with open(out_path, "wb") as f:
-                for chunk in resp.iter_content(chunk_size=8192):
-                    if chunk:
-                        f.write(chunk)
-            size = os.path.getsize(out_path)
+            out_path, size = download(session, path)
             print(f"OK ({size} bytes)")
             ok += 1
         except Exception as e:
             print(f"FAILED: {e}")
             failed += 1
+            out_path = target_path(path)
             try:
                 if os.path.exists(out_path):
                     os.remove(out_path)
@@ -89,9 +86,8 @@ def main():
                 pass
         time.sleep(0.5)
 
-    print(f"\nDone. Success: {ok}, Failed: {failed}, Total: {total}")
-    print(f"Saved to: {PDF_ROOT}")
-
+    print(f"\nDone. Success: {ok}, Failed: {failed}, Total: {len(pending)}")
+    print(f"Saved to: {PDF_DIR}")
 
 if __name__ == "__main__":
     main()

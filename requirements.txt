@@ -1,2 +1,4 @@
 playwright>=1.52.0
 beautifulsoup4>=4.12.0
+PyMuPDF
+matplotlib>=3.8.0
